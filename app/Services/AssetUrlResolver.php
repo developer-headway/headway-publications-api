@@ -80,7 +80,7 @@ class AssetUrlResolver
 
         $sig = hash_hmac('sha256', $payload, (string) config('headway.secret'));
 
-        return '/api/page?token=' . $payload . '.' . $sig;
+        return url('/api/page') . '?token=' . $payload . '.' . $sig;
     }
 
     /**

@@ -215,10 +215,10 @@ class ApiSecurityTest extends TestCase
         $this->assertSame('https://cdn.example.com/a.jpg', $resolver->publicUrl('https://cdn.example.com/a.jpg'));
         $this->assertNull($resolver->publicUrl(null));
 
-        // Admin gets a temporary signed URL
+        // Admin gets a temporary signed full URL (supports sub-path deployments like /publications)
         $admin = (object) ['id' => 999999, 'role' => 'admin'];
         $url = $resolver->temporarySignedPageUrl($admin, 1, 1, 'sesshash', 'devhash');
-        $this->assertStringStartsWith('/api/page?token=', $url);
+        $this->assertMatchesRegularExpression('#^https?://.+/api/page\?token=#', $url);
 
         // Non-owning member without grant is rejected with 403
         $this->expectException(\App\Exceptions\HeadwayException::class);
@@ -333,5 +333,27 @@ class ApiSecurityTest extends TestCase
             'code_hint' => 'HWD-••••1234',
         ]))->resolve();
         $this->assertArrayNotHasKey('code_hash', $code);
+    }
+
+    public function test_legacy_node_scrypt_password_verification(): void
+    {
+        $salt = bin2hex(random_bytes(32)); // 64-char hex string (exact Node.js format)
+        $password = 'LegacyPass@123456';
+        $proc = new \Symfony\Component\Process\Process([
+            'node',
+            '-e',
+            'const c=require("node:crypto");const [p,s]=JSON.parse(process.argv[1]);c.scrypt(p,s,64,{N:32768,r:8,p:1,maxmem:64*1024*1024},(e,k)=>{if(e)process.exit(1);process.stdout.write(k.toString("hex"));});',
+            json_encode([$password, $salt]),
+        ]);
+        $proc->run();
+        if (! $proc->isSuccessful()) {
+            $this->markTestSkipped('node binary not available in test environment');
+        }
+
+        $stored = $salt.':'.trim($proc->getOutput());
+        $auth = new \App\Services\AuthService();
+
+        $this->assertTrue($auth->verifyPassword($password, $stored));
+        $this->assertFalse($auth->verifyPassword('WrongPassword@123', $stored));
     }
 }

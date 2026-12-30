@@ -3,9 +3,12 @@
 namespace App\Services;
 
 use App\Exceptions\HeadwayException;
+use App\Models\User;
 use App\Support\ApiResponse;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Symfony\Component\Process\Process;
 
 class AuthService
 {
@@ -35,17 +38,64 @@ class AuthService
 
         // Legacy Node.js scrypt format: "<64-char-salt>:<128-char-hex-digest>"
         $parts = explode(':', $storedHash);
-        if (count($parts) === 2 && strlen($parts[0]) === 64 && strlen($parts[1]) === 128) {
-            if (function_exists('sodium_crypto_pwhash_scryptsalsa208sha256') || defined('PASSWORD_ARGON2ID')) {
-                // Note: PHP core does not expose Node's exact scrypt(N=32768,r=8,p=1) without ext-scrypt.
-                // If your backend developer installs a scrypt composer pkg (e.g. 'simplito/scrypt-php' or Node bridge),
-                // verify here and rehash to bcrypt immediately:
-                // \App\Models\User::whereKey($rehashUserId)->update(['password_hash' => Hash::make($password)]);
-                return false;
+        if (
+            count($parts) === 2
+            && strlen($parts[0]) === 64
+            && strlen($parts[1]) === 128
+            && ctype_xdigit($parts[0])
+            && ctype_xdigit($parts[1])
+        ) {
+            $ok = $this->verifyLegacyNodeScrypt($password, $parts[0], strtolower($parts[1]));
+            if ($ok && $rehashUserId !== null) {
+                User::whereKey($rehashUserId)->update([
+                    'password_hash' => Hash::make($password),
+                ]);
             }
+
+            return $ok;
         }
 
         return false;
+    }
+
+    /**
+     * Verifies legacy Node.js crypto.scrypt(password, salt, 64, { N:32768, r:8, p:1, maxmem:64MB }).
+     * Credentials are passed over stdin JSON — never as CLI args (prevents process-list leaks & injection).
+     */
+    private function verifyLegacyNodeScrypt(string $password, string $salt, string $expectedHex): bool
+    {
+        $script = 'const c=require("node:crypto");'
+            .'let d="";process.stdin.on("data",x=>d+=x);'
+            .'process.stdin.on("end",()=>{try{'
+            .'const {p,s}=JSON.parse(d);'
+            .'c.scrypt(p,s,64,{N:32768,r:8,p:1,maxmem:64*1024*1024},(e,k)=>{'
+            .'if(e)process.exit(2);process.stdout.write(k.toString("hex"));});'
+            .'}catch{process.exit(3);}});';
+
+        try {
+            $process = new Process(['node', '-e', $script]);
+            $process->setTimeout(10);
+            $process->setInput(json_encode(['p' => $password, 's' => $salt], JSON_UNESCAPED_UNICODE));
+            $process->run();
+
+            if (! $process->isSuccessful()) {
+                Log::warning('Legacy scrypt verification failed to execute node', [
+                    'exit_code' => $process->getExitCode(),
+                ]);
+
+                return false;
+            }
+
+            $derivedHex = strtolower(trim($process->getOutput()));
+
+            return strlen($derivedHex) === 128 && hash_equals($expectedHex, $derivedHex);
+        } catch (\Throwable $e) {
+            Log::warning('Legacy scrypt verification error', [
+                'exception' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
     }
 
     public function createSession(int $userId): array

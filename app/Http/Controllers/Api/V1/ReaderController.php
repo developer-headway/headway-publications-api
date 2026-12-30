@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Exceptions\HeadwayException;
+use App\Services\AssetUrlResolver;
 use App\Services\AuditService;
 use App\Services\CatalogService;
 use App\Services\MembershipService;
@@ -17,7 +18,8 @@ class ReaderController
         private CatalogService $catalog,
         private MembershipService $membership,
         private WatermarkService $watermark,
-        private AuditService $audit
+        private AuditService $audit,
+        private AssetUrlResolver $assets
     ) {}
 
     private function base64url(string $data): string
@@ -42,20 +44,15 @@ class ReaderController
 
         $this->audit->limit('pagetoken:'.$user->id, 180, 60000);
 
-        $payload = $this->base64url(json_encode([
-            'u' => (int) $user->id,
-            'b' => $bookId,
-            'p' => $page,
-            's' => $session->token_hash,
-            'd' => ApiResponse::sha256($deviceRaw),
-            'e' => ApiResponse::nowMs() + (int) config('headway.page_token_ttl_ms', 60000),
-        ]));
+        $url = $this->assets->temporarySignedPageUrl(
+            $user,
+            $bookId,
+            $page,
+            (string) $session->token_hash,
+            ApiResponse::sha256($deviceRaw)
+        );
 
-        $sig = hash_hmac('sha256', $payload, config('headway.secret'));
-
-        return ApiResponse::ok([
-            'url' => '/api/page?token='.$payload.'.'.$sig,
-        ]);
+        return ApiResponse::ok(['url' => $url]);
     }
 
     public function page(Request $request)
