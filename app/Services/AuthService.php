@@ -64,13 +64,13 @@ class AuthService
      */
     private function verifyLegacyNodeScrypt(string $password, string $salt, string $expectedHex): bool
     {
-        $script = 'const c=require("node:crypto");'
+        $script = 'const c=require("crypto");'
             .'let d="";process.stdin.on("data",x=>d+=x);'
             .'process.stdin.on("end",()=>{try{'
             .'const {p,s}=JSON.parse(d);'
             .'c.scrypt(p,s,64,{N:32768,r:8,p:1,maxmem:64*1024*1024},(e,k)=>{'
             .'if(e)process.exit(2);process.stdout.write(k.toString("hex"));});'
-            .'}catch{process.exit(3);}});';
+            .'}catch(err){process.exit(3);}});';
 
         try {
             $process = new Process(['node', '-e', $script]);
@@ -81,6 +81,7 @@ class AuthService
             if (! $process->isSuccessful()) {
                 Log::warning('Legacy scrypt verification failed to execute node', [
                     'exit_code' => $process->getExitCode(),
+                    'stderr' => trim($process->getErrorOutput()),
                 ]);
 
                 return false;
