@@ -1,11 +1,9 @@
 name: Deploy Backend to EC2
 
 on:
-  workflow_dispatch:
-  workflow_run:
-    workflows: [Backend CI]
-    types: [completed]
+  push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,9 +17,6 @@ jobs:
     name: Deploy Laravel 13 API
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
 
     steps:
       - name: Deploy over SSH
@@ -41,31 +36,22 @@ jobs:
             echo "==> Deploying backend in $APP_DIR"
             cd "$APP_DIR"
 
-            # Pull exact commit from main (keeps .env, vendor, and storage/app/private/content untouched)
             git fetch origin main
             git reset --hard origin/main
 
-            # Install production dependencies using PHP 8.3
             $PHP_BIN $(command -v composer) install --no-dev --optimize-autoloader --no-interaction --no-progress
-
-            # Run any new migrations safely
             $PHP_BIN artisan migrate --force
 
-            # Rebuild caches
             $PHP_BIN artisan config:clear
             $PHP_BIN artisan route:clear
             $PHP_BIN artisan config:cache
             $PHP_BIN artisan route:cache
             $PHP_BIN artisan view:cache
 
-            # Ensure writable runtime directories
             mkdir -p bootstrap/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs
             chmod -R ug+rwX bootstrap/cache storage/framework storage/logs
 
-            # Gracefully notify queue workers (safe even if none running)
             $PHP_BIN artisan queue:restart || true
-
-            # Reload PHP-FPM only if permitted via passwordless sudo (non-fatal)
             sudo -n systemctl reload php8.3-fpm || true
 
             echo "==> Running live health check"
