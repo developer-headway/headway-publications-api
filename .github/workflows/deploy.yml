@@ -1,8 +1,9 @@
-name: Deploy Backend to EC2
+name: Deploy Backend to AWS EC2
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -13,13 +14,58 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: Deploy Laravel 13 API
+  security-check:
+    name: Syntax, Audit & Laravel Boot Check
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
-      - name: Deploy over SSH
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          extensions: mbstring, xml, ctype, iconv, intl, pdo_mysql, pdo_sqlite, gd, curl, zip, bcmath, exif
+          coverage: none
+
+      - name: Cache Composer packages
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: composer-${{ runner.os }}-php8.3-${{ hashFiles('**/composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-php8.3-
+
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist --optimize-autoloader
+
+      - name: Run Composer security audit
+        run: composer audit --no-interaction
+
+      - name: Prepare testing environment
+        run: |
+          cp .env.example .env
+          mkdir -p bootstrap/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs storage/app/private
+          php artisan key:generate --force
+
+      - name: Run PHP Syntax & Laravel Boot Checks
+        run: |
+          find app routes database -name "*.php" -print0 | xargs -0 -n1 php -l
+          php artisan route:list --path=api > /dev/null
+          php artisan config:cache
+          php artisan route:cache
+          php artisan config:clear
+          php artisan route:clear
+
+  deploy:
+    name: Deploy to EC2 via SSH
+    needs: security-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Deploy to EC2 via SSH
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.EC2_HOST }}
@@ -36,24 +82,32 @@ jobs:
             echo "==> Deploying backend in $APP_DIR"
             cd "$APP_DIR"
 
+            # 1. Pull exact commit from main (keeps .env, vendor, and storage/app/private/content untouched)
             git fetch origin main
             git reset --hard origin/main
 
+            # 2. Install production dependencies using PHP 8.3 (global PHP 8.2 untouched)
             $PHP_BIN $(command -v composer) install --no-dev --optimize-autoloader --no-interaction --no-progress
+
+            # 3. Ensure writable runtime directories (ignore files already owned by www-data)
+            mkdir -p bootstrap/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs
+            chmod -R ug+rwX bootstrap/cache storage/framework storage/logs 2>/dev/null || true
+
+            # 4. Run database migrations safely
             $PHP_BIN artisan migrate --force
 
+            # 5. Rebuild Laravel caches
             $PHP_BIN artisan config:clear
             $PHP_BIN artisan route:clear
             $PHP_BIN artisan config:cache
             $PHP_BIN artisan route:cache
             $PHP_BIN artisan view:cache
 
-            mkdir -p bootstrap/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs
-            chmod -R ug+rwX bootstrap/cache storage/framework storage/logs 2>/dev/null || true
-
+            # 6. Gracefully restart queue workers & reload PHP 8.3 FPM if allowed
             $PHP_BIN artisan queue:restart || true
             sudo -n systemctl reload php8.3-fpm || true
 
+            # 7. Live health verification
             echo "==> Running live health check"
             curl -fsS --max-time 10 https://publications.headway.org.in/api/health
             echo ""
