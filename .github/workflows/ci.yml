@@ -1,0 +1,108 @@
+name: Backend CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, chintan-dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: PHP 8.3 & MySQL Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: headway_publications_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      APP_ENV: testing
+      APP_DEBUG: 'true'
+      APP_URL: http://127.0.0.1:8000
+      FRONTEND_URL: http://127.0.0.1:3000
+      CORS_ALLOWED_ORIGINS: http://127.0.0.1:3000
+      HEADWAY_AUTH_MODE: cookie
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: headway_publications_test
+      DB_USERNAME: root
+      DB_PASSWORD: root
+      CACHE_STORE: array
+      QUEUE_CONNECTION: sync
+      MAIL_MAILER: array
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, pdo_mysql, sqlite3, intl, bcmath, gd, exif, openssl, tokenizer, xml, ctype, json
+          coverage: none
+
+      - name: Setup Node.js (legacy scrypt test compatibility)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate composer.json
+        run: composer validate --no-check-publish
+
+      - name: Cache Composer packages
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: composer-${{ runner.os }}-php8.3-${{ hashFiles('**/composer.lock') }}
+          restore-keys: composer-${{ runner.os }}-php8.3-
+
+      - name: Install Composer dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Security audit (Composer)
+        run: composer audit --no-interaction
+
+      - name: Prepare environment & app directories
+        run: |
+          cp .env.example .env
+          mkdir -p bootstrap/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs storage/app/private
+          php artisan key:generate --force
+
+      - name: Run database migrations & seeders
+        run: |
+          php artisan migrate --force
+          php artisan db:seed --force
+
+      - name: Verify Laravel config & route caching
+        run: |
+          php artisan config:cache
+          php artisan route:cache
+          php artisan config:clear
+          php artisan route:clear
+
+      - name: Run PHPUnit test suite
+        run: ./vendor/bin/phpunit
+
+      - name: Code style check (Laravel Pint)
+        continue-on-error: true
+        run: ./vendor/bin/pint --test
