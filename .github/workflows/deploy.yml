@@ -49,7 +49,7 @@ jobs:
             $PHP_BIN artisan view:cache
 
             mkdir -p bootstrap/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs
-            chmod -R ug+rwX bootstrap/cache storage/framework storage/logs
+            chmod -R ug+rwX bootstrap/cache storage/framework storage/logs 2>/dev/null || true
 
             $PHP_BIN artisan queue:restart || true
             sudo -n systemctl reload php8.3-fpm || true
